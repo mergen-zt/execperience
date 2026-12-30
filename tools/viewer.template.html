@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Round viewer</title>
+<style>
+:root{--bg:#f4f3ef;--panel:#fff;--ink:#1d2023;--dim:#6a6f75;--line:#dcdad3;--floor:#dedbd2;--site:#b9b5a8;--t:#c4581a;--ct:#2568a8;--you:#1d2023;--smoke:#8b9096;--fire:#d8431f;--flash:#b98a00}
+@media (prefers-color-scheme:dark){:root{--bg:#15171a;--panel:#1d2024;--ink:#e9e7e1;--dim:#979ca3;--line:#32363c;--floor:#2a2e33;--site:#4d535b;--t:#ef8a4a;--ct:#69a9e6;--you:#fff;--smoke:#a7adb4;--fire:#ff6a45;--flash:#f0c541}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 "Segoe UI",system-ui,sans-serif;display:grid;grid-template-columns:290px minmax(0,1fr);height:100vh}
+nav{border-right:1px solid var(--line);overflow:auto;padding:14px 10px;background:var(--panel)}
+#maps{margin:0 4px 12px}
+#list button{display:block;width:100%;text-align:left;border:0;background:none;color:inherit;font:inherit;padding:6px 8px;border-radius:6px;cursor:pointer}
+#list button:hover{background:var(--bg)}
+#list button[aria-current=true]{background:var(--ink);color:var(--panel)}
+nav small{display:block;opacity:.72}
+main{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0}
+header,footer{padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;background:var(--panel)}
+header{border-bottom:1px solid var(--line)}footer{border-top:1px solid var(--line)}
+.spots{display:flex;flex-wrap:wrap;gap:6px}
+.spots button,footer button{border:1px solid var(--line);background:none;color:inherit;font:inherit;border-radius:6px;padding:4px 10px;cursor:pointer}
+.spots button[aria-pressed=true]{border-color:var(--ct);color:var(--ct);font-weight:600}
+.spots button[data-team=T][aria-pressed=true]{border-color:var(--t);color:var(--t)}
+.role{color:var(--dim);align-self:center}.role:not(:first-child){margin-left:10px}
+code{font:600 14px ui-monospace,Consolas,monospace;background:var(--bg);padding:4px 8px;border-radius:6px}
+#view{position:relative;min-height:0}canvas{position:absolute;inset:0;width:100%;height:100%}
+#track{position:relative;flex:1;min-width:180px;height:34px}
+#track input{position:absolute;left:0;right:0;top:0;width:100%;margin:0;accent-color:var(--ct)}
+#marks{position:absolute;inset:18px 8px 0}
+#marks span{position:absolute;transform:translateX(-50%);font-size:11px;color:var(--dim);white-space:nowrap}
+#marks span::before{content:"";display:block;width:1px;height:4px;background:var(--dim);margin:0 auto}
+#clock{font-variant-numeric:tabular-nums;min-width:130px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--ct);outline-offset:2px}
+@media (max-width:760px){body{grid-template-columns:1fr;grid-template-rows:150px minmax(0,1fr)}nav{border-right:0;border-bottom:1px solid var(--line)}#track{flex-basis:100%;order:1}#marks span:first-child{display:none}}
+</style>
+</head>
+<body>
+<nav aria-label="Rounds"><div class="spots" id="maps" role="group" aria-label="Map"></div><div id="list"></div></nav>
+<main>
+  <header><strong id="title"></strong><div class="spots" id="spots" role="group" aria-label="Play as"></div><span id="about"></span><span>In game: <code id="cmd"></code></span></header>
+  <div id="view"><canvas id="c" aria-label="Top-down map of the round"></canvas></div>
+  <footer>
+    <button id="play">Play</button><button id="speed">1x</button><button id="jump">Go to your start</button>
+    <div id="track"><input id="t" type="range" min="0" step="0.05" aria-label="Round time"><div id="marks"></div></div>
+    <span id="clock"></span>
+  </footer>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const LEAD = 12, SMOKE = 22.1, FIRE = 7;
+const ABC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const val = Object.fromEntries([...ABC].map((c, i) => [c, i]));
+function unpack(s) { const out = [], prev = [0, 0, 0, 0, 0]; let i = 0; const read = () => { let z = 0, sh = 0, n; do { n = val[s[i++]]; z |= (n & 31) << sh; sh += 5; } while (n & 32); return z & 1 ? -((z + 1) >> 1) : z >> 1; }; while (i < s.length) { const h = val[s[i++]]; if (h > 31) { for (let k = 31; k < h; k++) out.push(...prev); continue; } for (let c = 0; c < 5; c++) if (h & (1 << c)) prev[c] += read(); out.push(...prev); } return out; }
+const $ = id => document.getElementById(id), css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let dim = 1, R, spot, t = 0, playing = false, speed = 1, last = 0, box, view;
+const paths = new Map();
+const pathOf = b => { if (!paths.has(b)) paths.set(b, unpack(b.path)); return paths.get(b); };
+
+function pick(r, name) {
+  R = r; spot = name ?? r.player.from;
+  const map = DATA.maps[r.map];
+  const xs = map ? map.cells.map(c => c[0] * map.cell) : r.bots.flatMap(b => pathOf(b).filter((_, i) => i % 5 === 0));
+  const ys = map ? map.cells.map(c => c[1] * map.cell) : r.bots.flatMap(b => pathOf(b).filter((_, i) => i % 5 === 1));
+  box = [Math.min(...xs) - 80, Math.max(...xs) + 110, Math.min(...ys) - 80, Math.max(...ys) + 110];
+  [...$("list").children].forEach(b => b.setAttribute("aria-current", b.dataset.id === r.id));
+  $("title").textContent = r.name;
+  const group = (team, title) => { const list = Object.entries(r.spots).filter(([, s]) => s.team === team); if (!list.length) return []; const l = document.createElement("span"); l.className = "role"; l.textContent = title; return [l, ...list.map(([n, s]) => { const b = document.createElement("button"); b.textContent = n; b.title = s.quiet ? "Never got into a gunfight this round" : `${s.place}, vs ${s.foe} at ${s.fight.toFixed(0)}s`; b.setAttribute("aria-pressed", n === spot); b.dataset.team = team; b.onclick = () => pick(r, n); return b; })]; };
+  $("spots").replaceChildren(...group("CT", "Defend as"), ...group("T", "Attack as"));
+  const me = r.spots[spot], name2 = r.id.slice(r.id.indexOf("_") + 1);
+  $("about").textContent = `${me.place}` + (me.quiet ? ", no gunfight" : ` vs ${me.foe}: ${me.did.kills} kill${me.did.kills === 1 ? "" : "s"}, ${me.did.died === undefined ? "survived" : "died"}`);
+  $("cmd").textContent = `!${name2} ${spot.toLowerCase()}`;
+  $("t").max = r.duration;
+  const marks = [[start(), "you start"], [r.spots[spot].fight, "your fight"]]; if (r.summary.planted) marks.push([r.summary.planted, "plant"]);
+  marks.sort((a, b) => a[0] - b[0]);
+  $("marks").replaceChildren(...marks.map(([at, label]) => { const e = document.createElement("span"); e.style.left = 100 * at / r.duration + "%"; e.textContent = label; return e; }));
+  t = start(); draw();
+}
+const start = () => Math.max(0, R.spots[spot].fight - LEAD);
+
+function draw() {
+  const c = $("c"), dpr = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr || c.height !== h * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const [x0, x1, y0, y1] = box, k = Math.min(w / (x1 - x0), h / (y1 - y0)), ox = (w - k * (x1 - x0)) / 2, oy = (h - k * (y1 - y0)) / 2;
+  const X = x => ox + (x - x0) * k, Y = y => oy + (y1 - y) * k;
+  const map = DATA.maps[R.map];
+  if (map) {
+    g.fillStyle = css("--floor"); const s = map.cell * k + 0.7;
+    for (const [cx, cy] of map.cells) g.fillRect(X(cx * map.cell), Y((cy + 1) * map.cell), s, s);
+    g.fillStyle = css("--site"); g.font = "700 34px system-ui"; g.textAlign = "center"; g.textBaseline = "middle";
+    for (const [n, [sx, sy]] of Object.entries(map.sites)) g.fillText(n, X(sx), Y(sy));
+  }
+  const disc = (x, y, r, col, a) => { g.globalAlpha = a * dim; g.fillStyle = css(col); g.beginPath(); g.arc(X(x), Y(y), r, 0, 7); g.fill(); g.globalAlpha = 1; };
+  for (const n of R.nades) {
+    const col = n.type === "smoke" ? "--smoke" : n.type === "flash" ? "--flash" : "--fire", since = t - n.landT;
+    if (t >= n.t && since < 0) { const u = (t - n.t) / Math.max(0.01, n.landT - n.t); g.strokeStyle = css(col); g.lineWidth = 1.5; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(X(n.pos[0]), Y(n.pos[1])); g.lineTo(X(n.land[0]), Y(n.land[1])); g.stroke(); g.setLineDash([]); disc(n.pos[0] + (n.land[0] - n.pos[0]) * u, n.pos[1] + (n.land[1] - n.pos[1]) * u, 3.5, col, 1); }
+    if (since >= 0 && n.type === "smoke" && since < SMOKE) disc(n.land[0], n.land[1], 144 * k, col, 0.55);
+    if (since >= 0 && (n.type === "molotov" || n.type === "incgrenade") && since < FIRE) disc(n.land[0], n.land[1], 120 * k, col, 0.4);
+    if (since >= 0 && (n.type === "flash" || n.type === "he") && since < 0.5) disc(n.land[0], n.land[1], 26 * (1 - since), col, 0.7);
+  }
+  g.font = "600 12px system-ui"; g.textBaseline = "middle";
+  const man = (x, y, yaw, col, label, r) => { const a = yaw * Math.PI / 180; g.globalAlpha = dim; g.strokeStyle = css(col); g.lineWidth = 2.5; g.beginPath(); g.moveTo(X(x), Y(y)); g.lineTo(X(x) + Math.cos(a) * (r + 9), Y(y) - Math.sin(a) * (r + 9)); g.stroke(); disc(x, y, r, col, 1); const flip = X(x) + r + 10 + g.measureText(label).width > w, lx = X(x) + (flip ? -1 : 1) * (r + 6); g.lineWidth = 3; g.strokeStyle = css("--bg"); g.textAlign = flip ? "right" : "left"; g.strokeText(label, lx, Y(y) - 9); g.fillStyle = css(col); g.globalAlpha = dim; g.fillText(label, lx, Y(y) - 9); g.globalAlpha = 1; };
+  const mine = R.spots[spot].team, holder = R.summary.planted <= t ? null : (R.bomb.filter(b => b[0] <= t).at(-1) ?? [])[1];
+  for (const b of [...R.bots].sort((x, y) => (x.name === spot) - (y.name === spot))) {
+    const col = b.team === "T" ? "--t" : "--ct", me = b.name === spot;
+    if (me && mine === "CT") continue; // you hold the marked spot instead of walking his route
+    dim = b.team === mine && !me ? 0.3 : 1; // your teammates won't be in the game
+    const p = pathOf(b), N = p.length / 5, f = t * R.hz, i = Math.min(N - 1, Math.floor(f)), dead = b.died !== undefined && t >= b.died;
+    if (dead) { const x = X(p[(N - 1) * 5]), y = Y(p[(N - 1) * 5 + 1]); g.strokeStyle = css(col); g.globalAlpha = 0.5 * dim; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); g.stroke(); g.globalAlpha = 1; continue; }
+    g.strokeStyle = css(col); g.globalAlpha = 0.35 * dim; g.lineWidth = 2; g.beginPath();
+    for (let j = Math.max(0, i - 4 * R.hz); j <= i; j++) g.lineTo(X(p[j * 5]), Y(p[j * 5 + 1])); g.stroke(); g.globalAlpha = 1;
+    const u = i < N - 1 ? f - i : 0, q = i * 5, m = j => p[q + j] + (i < N - 1 ? (p[q + 5 + j] - p[q + j]) * u : 0);
+    man(m(0), m(1), p[q + 3], col, (me ? "YOU, as " : "") + b.name + (b.name === holder ? " (bomb)" : ""), me ? 8 : 6);
+  }
+  dim = 1;
+  if (mine === "CT") { const me = R.spots[spot]; man(me.pos[0], me.pos[1], me.yaw, "--ct", "YOU, as " + spot, 8); }
+  $("t").value = t; const alive = k => R.bots.filter(b => b.team === k && !(b.died <= t)).length;
+  $("clock").textContent = `${t.toFixed(1)}s, ${alive("T")} T vs ${alive("CT")} CT`;
+}
+function frame(now) { if (playing) { t += Math.min(0.1, (now - last) / 1000) * speed; if (t >= R.duration) { t = R.duration; toggle(); } draw(); } last = now; requestAnimationFrame(frame); }
+function toggle() { playing = !playing; if (playing && t >= R.duration) t = start(); $("play").textContent = playing ? "Pause" : "Play"; }
+$("play").onclick = toggle; $("jump").onclick = () => { t = start(); draw(); };
+$("speed").onclick = () => { speed = { 1: 2, 2: 4, 4: 0.5, 0.5: 1 }[speed]; $("speed").textContent = speed + "x"; };
+$("t").oninput = e => { t = +e.target.value; draw(); };
+addEventListener("resize", draw); matchMedia("(prefers-color-scheme:dark)").addEventListener("change", draw);
+addEventListener("keydown", e => { if (e.key === " " && e.target.tagName !== "BUTTON") { e.preventDefault(); toggle(); } });
+const short = r => r.map.replace(/^de_/, ""), cap = m => m[0].toUpperCase() + m.slice(1);
+function openMap(m, first) {
+  [...$("maps").children].forEach(b => b.setAttribute("aria-pressed", b.dataset.map === m));
+  const rounds = DATA.rounds.filter(r => short(r) === m);
+  $("list").replaceChildren(...rounds.map(r => { const b = document.createElement("button"); b.dataset.id = r.id; const [head, ...rest] = r.name.split(", "); b.innerHTML = "<span></span><small></small>"; b.children[0].textContent = head; b.children[1].textContent = rest.join(", "); b.onclick = () => pick(r); return b; }));
+  const [id, name] = first ?? [rounds[0].id]; pick(rounds.find(r => r.id === id), name);
+}
+$("maps").replaceChildren(...[...new Set(DATA.rounds.map(short))].map(m => { const b = document.createElement("button"); b.dataset.map = m; b.textContent = cap(m); b.onclick = () => openMap(m, DATA.aliases[m + "_a_exec"]); return b; }));
+const home = DATA.aliases.mirage_b_exec ? "mirage" : short(DATA.rounds[0]); openMap(home, DATA.aliases[home + "_b_exec"]);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
